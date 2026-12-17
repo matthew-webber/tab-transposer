@@ -7,7 +7,11 @@ a page is transposed. Reloading the page resets it.
 
 - Only tab staves (`e|---3---|` lines) change. Chords, lyrics and notes don't.
 - Strings stay aligned when frets go from one digit to two (8 → 10).
-- Frets that would go below 0 jump up an octave (−1 → 11) and are highlighted.
+- Frets that would go below 0 jump up an octave (−1 → 11); the popup says how many.
+- The highlighter button in the popup's header briefly highlights every fret that
+  moved (octave jumps in red). Press `H` for the same.
+- The switch in the header turns this page's transposition off and on again
+  without losing the setting, to compare against the tab as written.
 - **Ignore 6th string** leaves the low string as written, e.g. to play a drop D
   tab on a guitar in D standard (+1 step, 6th string ignored). Follow Riff (below)
   can move each string separately, so it handles drop and open tunings for you.
@@ -22,7 +26,7 @@ and transposes it automatically. Riff gives a shift per string, so a Standard ta
 while you're in Drop D gets just its 6th string moved up a step (the badge shows `*` when
 only some strings moved). The popup's − / + still move every string on top of that, and
 resetting (click the number or press `0`) puts the tab back as written. The tooltip says
-why. Turn it off from the popup.
+why. Turning it on applies it to the open tab right away. Turn it off from the popup.
 
 ## Development
 

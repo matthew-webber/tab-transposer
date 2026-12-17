@@ -13,8 +13,8 @@ const INTRO = [
 
 const transpose = (lines: string[], frets: number) => {
   const [block] = detectBlocks(lines.join('\n'));
-  const { bodies, wrapped } = transposeBodies(block.lines.map((l) => l.body), frets);
-  return { lines: bodies.map((b, i) => block.lines[i].prefix + b), wrapped };
+  const { bodies, marks } = transposeBodies(block.lines.map((l) => l.body), frets);
+  return { lines: bodies.map((b, i) => block.lines[i].prefix + b), bodies, marks };
 };
 
 test('repeated digits are separate strums; pairs up to 24 are one fret', () => {
@@ -54,9 +54,9 @@ test('every string stays the same length after transposing', () => {
 test('frets below zero move up an octave and are reported', () => {
   expect(shiftFret(0, -1)).toEqual({ value: 11, wrapped: true });
   expect(shiftFret(5, -2)).toEqual({ value: 3, wrapped: false });
-  const { lines, wrapped } = transpose(['e|--0--3--|', 'B|--------|', 'G|--------|', 'D|--------|'], -2);
+  const { lines, marks } = transpose(['e|--0--3--|', 'B|--------|', 'G|--------|', 'D|--------|'], -2);
   expect(lines[0]).toBe('e|--10--1--|');
-  expect(wrapped).toEqual([{ line: 0, col: 2, len: 2 }]);
+  expect(marks.filter((m) => m.wrapped)).toEqual([{ line: 0, col: 2, len: 2, wrapped: true }]);
 });
 
 test('narrowing frets drops the extra column', () => {
@@ -115,4 +115,26 @@ test('per-string offsets retune single strings, e.g. a Standard tab played in Dr
   expect(stringShifts(6, 1, true, [0, 0, 0, 0, 0, 2])).toEqual([1, 1, 1, 1, 1, 0]);
   // Staves with a different string count (e.g. bass) only get the common shift.
   expect(stringShifts(4, 1, false, [0, 0, 0, 0, 0, 2])).toEqual([1, 1, 1, 1]);
+});
+
+test('every moved fret is marked where it ends up in the output', () => {
+  const { bodies, marks } = transpose(['e|--8--3-|', 'B|--6----|', 'G|-----0-|', 'D|-------|'], 2);
+  expect(bodies).toEqual(['--10--5-|', '--8-----|', '------2-|', '--------|']);
+  // Each mark covers exactly the new number, after any realignment.
+  const marked = marks.map((m) => `${m.line}:${bodies[m.line].slice(m.col, m.col + m.len)}`);
+  expect(marked.sort()).toEqual(['0:10', '0:5', '1:8', '2:2']);
+  expect(marks.every((m) => !m.wrapped)).toBe(true);
+});
+
+test('strings that do not move get no marks', () => {
+  const lines = ['e|--3--|', 'B|--3--|', 'G|--3--|', 'D|--3--|', 'A|--3--|', 'E|--3--|'];
+  const [block] = detectBlocks(lines.join('\n'));
+  const { marks } = transposeBodies(block.lines.map((l) => l.body), stringShifts(6, 1, true));
+  expect(marks.map((m) => m.line)).toEqual([0, 1, 2, 3, 4]);
+  expect(transposeBodies(['--3--', '--3--'], 0).marks).toEqual([]);
+});
+
+test('strings that end early (ragged staves) are left alone past their end', () => {
+  const { bodies } = transposeBodies(['--8--9--', '--8--', '--8--9--', '--8--9--'], 2);
+  expect(bodies).toEqual(['--10--11--', '--10--', '--10--11--', '--10--11--']);
 });

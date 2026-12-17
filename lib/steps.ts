@@ -57,3 +57,15 @@ export function describeShifts(shifts: readonly number[]): string {
   const text = parts.join(', ');
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
+
+/** Per-string offsets from a message: small whole frets, or null when none move. */
+export function cleanOffsets(offsets: unknown): number[] | null {
+  if (!Array.isArray(offsets) || offsets.length > ORDINALS.length) return null;
+  const out = offsets.map((o) => clampFrets(Number(o)));
+  return out.some(Boolean) ? out : null;
+}
+
+type Shift = { frets: number; offsets: readonly number[] | null };
+
+export const sameShift = (a: Shift, b: Shift) =>
+  a.frets === b.frets && JSON.stringify(a.offsets ?? null) === JSON.stringify(b.offsets ?? null);

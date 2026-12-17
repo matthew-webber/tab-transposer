@@ -7,17 +7,21 @@ export interface FretToken {
   value: number;
 }
 
-/** A fret that was below 0 and moved up an octave, located in the output body. */
-export interface WrappedFret {
+/** A fret whose number changed, located in the output body. */
+export interface FretMark {
   line: number;
   col: number;
   len: number;
+  /** It went below 0 and moved up an octave. */
+  wrapped: boolean;
 }
 
 export interface TransposedBlock {
   bodies: string[];
-  wrapped: WrappedFret[];
+  marks: FretMark[];
 }
+
+type SliceMark = Omit<FretMark, 'line'>;
 
 const MAX_FRET = 24;
 
@@ -76,26 +80,26 @@ function clustersOf(tokens: FretToken[][]): Cluster[] {
 function renderSlice(body: string, tokens: FretToken[], c: Cluster, frets: number) {
   const own = tokens.filter((t) => t.col >= c.start && t.col < c.end);
   const original = body.slice(c.start, c.end);
-  if (!own.length) return { text: /^-*$/.test(original) ? '' : original, wrapped: [] as number[][] };
+  if (!own.length) return { text: /^-*$/.test(original) ? '' : original, marks: [] as SliceMark[] };
 
   let text = '';
   let pos = c.start;
   let prevEnd = -1;
   let prevGrew = false;
-  const wrapped: number[][] = [];
+  const marks: SliceMark[] = [];
   for (const t of own) {
     text += body.slice(pos, t.col);
     const shifted = shiftFret(t.value, frets);
     const s = String(shifted.value);
     const grew = s.length > t.len;
     if (t.col === prevEnd && (grew || prevGrew)) text += '-';
-    if (shifted.wrapped) wrapped.push([text.length, s.length]);
+    if (frets) marks.push({ col: text.length, len: s.length, wrapped: shifted.wrapped });
     text += s;
     pos = prevEnd = t.col + t.len;
     prevGrew = grew;
   }
   text += body.slice(pos, c.end);
-  return { text: text.replace(/-+$/, ''), wrapped };
+  return { text: text.replace(/-+$/, ''), marks };
 }
 
 /** Line index of the 6th string: staves list strings from the 1st (high e) down. */
@@ -123,10 +127,10 @@ export function stringShifts(
  */
 export function transposeBodies(bodies: string[], frets: number | readonly number[]): TransposedBlock {
   const shifts = typeof frets === 'number' ? bodies.map(() => frets) : frets;
-  if (!shifts.some(Boolean)) return { bodies: [...bodies], wrapped: [] };
+  if (!shifts.some(Boolean)) return { bodies: [...bodies], marks: [] };
   const tokens = bodies.map(tokenize);
   const out = bodies.map(() => '');
-  const wrapped: WrappedFret[] = [];
+  const marks: FretMark[] = [];
   let cursor = 0;
   let prev: { end: number; grew: boolean } | null = null;
 
@@ -144,12 +148,12 @@ export function transposeBodies(bodies: string[], frets: number | readonly numbe
     }
     slices.forEach((s, i) => {
       if (!reaches[i]) return;
-      for (const [col, len] of s.wrapped) wrapped.push({ line: i, col: out[i].length + col, len });
+      for (const m of s.marks) marks.push({ ...m, line: i, col: out[i].length + m.col });
       out[i] += s.text.padEnd(width, '-');
     });
     cursor = c.end;
     prev = { end: c.end, grew };
   }
   bodies.forEach((b, i) => (out[i] += b.slice(cursor)));
-  return { bodies: out, wrapped };
+  return { bodies: out, marks };
 }

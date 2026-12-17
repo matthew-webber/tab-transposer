@@ -5,6 +5,8 @@
   --button-bg: #f1f3f5;
   --button-hover: #e5e7eb;
   --accent: #f97316;
+  --line: #eceef1;
+  --track: #d1d5db;
   color-scheme: light dark;
   font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
@@ -16,6 +18,8 @@
     --muted: #9ca3af;
     --button-bg: #2c2c2e;
     --button-hover: #3a3a3c;
+    --line: #2c2c2e;
+    --track: #48484a;
   }
 }
 
@@ -31,11 +35,138 @@ body {
 
 .popup {
   width: 260px;
-  min-height: 120px;
-  padding: 20px 16px 12px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Header: wordmark left, highlight button and on/off switch right. */
+.bar {
+  height: 40px;
+  padding: 0 10px 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  user-select: none;
+}
+
+.logo {
+  width: 16px;
+  height: 16px;
+}
+
+.tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.icon-button {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color 0.1s, color 0.1s;
+}
+
+.icon-button .ink {
+  fill: var(--accent);
+  opacity: 0.45;
+  transition: opacity 0.15s;
+}
+
+.icon-button:hover:not(:disabled) {
+  background: var(--button-bg);
+  color: var(--fg);
+}
+
+.icon-button.lit {
+  color: var(--accent);
+}
+
+.icon-button.lit .ink {
+  opacity: 1;
+}
+
+.icon-button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.switch {
+  position: relative;
+  width: 30px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 9px;
+  background: var(--track);
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.switch[aria-checked='true'] {
+  background: var(--accent);
+}
+
+.switch .knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s;
+}
+
+.switch[aria-checked='true'] .knob {
+  transform: translateX(12px);
+}
+
+.switch:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.icon-button:focus-visible,
+.switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.body {
+  min-height: 96px;
+  padding: 18px 16px 4px;
   display: flex;
   flex-direction: column;
   align-items: center;
+}
+
+/* Off: the − / + buttons are disabled (dimmed below); dim the rest to match. */
+.body.off .value,
+.body.off .option {
+  opacity: 0.35;
+}
+
+.body.off .value.active {
+  color: var(--fg);
 }
 
 .control {
@@ -121,12 +252,16 @@ body {
   cursor: pointer;
 }
 
+.option:has(input:disabled),
+.option input:disabled {
+  cursor: default;
+}
+
 .riff {
-  width: 100%;
   min-height: 1.4em;
-  margin-top: 12px;
-  padding-top: 8px;
-  border-top: 1px solid var(--button-bg);
+  margin-top: 10px;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--line);
   display: flex;
   justify-content: center;
   gap: 8px;

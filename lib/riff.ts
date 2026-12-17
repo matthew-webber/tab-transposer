@@ -5,7 +5,8 @@
 // click), so it's opt-in from the popup as an optional permission. That access
 // also covers Riff's loopback API.
 
-import { splitShifts } from './steps';
+import { describeShifts, splitShifts } from './steps';
+import { stringShifts } from './transpose';
 
 export const RIFF_API = 'http://127.0.0.1:47813/api';
 export const PAGE_ORIGINS = ['http://*/*', 'https://*/*'];
@@ -39,6 +40,12 @@ export function riffShift(riff: RiffTranspose | null): { frets: number; offsets:
   if (!shifts || !riff?.tab?.tuning) return null;
   const split = splitShifts(shifts);
   return split.frets || split.offsets ? split : null;
+}
+
+/** Toolbar tooltip while the page sits at the shift Riff asked for. */
+export function riffTitle(riff: RiffTranspose, shift: { frets: number; offsets: number[] | null }): string {
+  const shifts = stringShifts(shift.offsets?.length ?? 1, shift.frets, false, shift.offsets);
+  return `${describeShifts(shifts)} for ${riff.playTuning} (tab is in ${riff.tab?.tuning}), via Riff`;
 }
 
 /** Asks Riff how to transpose `url`. Null if Riff isn't running or didn't answer. */

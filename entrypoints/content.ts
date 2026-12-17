@@ -1,23 +1,36 @@
 import { detectBlocks } from '@/lib/tab-detect';
-import { stringShifts, transposeBodies } from '@/lib/transpose';
-import { clampFrets } from '@/lib/steps';
-import type { ContentRequest, ContentState, StateMessage } from '@/lib/messages';
+import { stringShifts, transposeBodies, type FretMark } from '@/lib/transpose';
+import { clampFrets, cleanOffsets } from '@/lib/steps';
+import { pageKey, type ContentRequest, type ContentState, type RiffApplied, type StateMessage } from '@/lib/messages';
 
-// Injected on demand by the popup (activeTab + scripting), so state lives only
-// as long as this page does: a reload drops it.
+interface Instance {
+  /** False once the extension was reloaded or removed under this page. */
+  alive(): boolean;
+  /** Puts the page back as written and stops watching it. */
+  stop(): void;
+}
+
+// Injected on demand by the popup (activeTab + scripting) or the background
+// (Follow Riff), so state lives only as long as this page does.
 export default defineContentScript({
   registration: 'runtime',
   noScriptStartedPostMessage: true,
   main() {
-    const w = window as Window & { __tabTransposer?: boolean };
-    if (w.__tabTransposer) return;
-    w.__tabTransposer = true;
-    startTransposer();
+    const w = window as Window & { __tabTransposer?: Instance | true };
+    const prev = w.__tabTransposer;
+    // Builds before this one only left `true` behind.
+    if (prev === true || prev?.alive()) return;
+    // A copy orphaned by an extension reload can't hear messages any more.
+    prev?.stop();
+    w.__tabTransposer = startTransposer();
   },
 });
 
 const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'TEMPLATE', 'svg']);
-const HIGHLIGHT = 'tab-transposer-wrapped';
+const CHANGED = 'tab-transposer-changed';
+const WRAPPED = 'tab-transposer-wrapped';
+const FLASH_HOLD = 2200;
+const FLASH_FADE = 500;
 
 interface Segment {
   node: Text;
@@ -29,27 +42,44 @@ interface Edit {
   start: number;
   end: number;
   text: string;
-  wrapped: { col: number; len: number }[];
+  marks: FretMark[];
 }
 
-function startTransposer() {
+const isAlive = () => {
+  try {
+    return Boolean(browser.runtime?.id);
+  } catch {
+    return false;
+  }
+};
+
+function startTransposer(): Instance {
   let frets = 0;
   let ignoreSixth = false;
   let offsets: number[] | null = null;
+  let enabled = true;
+  let riff: RiffApplied | null = null;
   let blockCount = 0;
+  let changed = 0;
+  let wrapped = 0;
   /** Text nodes we rewrote: original data and what we wrote, for exact restore. */
   const touched = new Map<Text, { original: string; written: string }>();
-  const highlight = 'highlights' in CSS ? new Highlight() : null;
-  if (highlight) {
-    CSS.highlights.set(HIGHLIGHT, highlight);
-    const style = document.createElement('style');
-    style.textContent = `::highlight(${HIGHLIGHT}) { background-color: rgba(249, 115, 22, 0.28); }`;
-    document.head.append(style);
-  }
+
+  // Moved frets are tracked as live ranges all the time, but only shown while
+  // the popup's highlight button flashes them.
+  const highlights = 'highlights' in CSS ? { changed: new Highlight(), wrapped: new Highlight() } : null;
+  const style = document.createElement('style');
+  let flashTimer: ReturnType<typeof setTimeout> | undefined;
+  let fadeFrame = 0;
 
   const observer = new MutationObserver(() => {
     clearTimeout(pending);
-    pending = setTimeout(apply, 250);
+    pending = setTimeout(() => {
+      if (!isAlive()) return stop();
+      const reset = syncPage();
+      apply();
+      if (reset) report();
+    }, 250);
   });
   let pending: ReturnType<typeof setTimeout> | undefined;
 
@@ -59,34 +89,36 @@ function startTransposer() {
       if (node.data === written) node.data = original;
     }
     touched.clear();
-    highlight?.clear();
+    highlights?.changed.clear();
+    highlights?.wrapped.clear();
   }
 
   function apply() {
     observer.disconnect();
     restore();
-    blockCount = 0;
-    for (const container of findContainers()) blockCount += transposeContainer(container);
+    blockCount = changed = wrapped = 0;
+    const live = enabled && Boolean(frets || offsets);
+    for (const container of findContainers()) blockCount += transposeContainer(container, live);
     // Re-apply after the page (e.g. a React re-render) replaces the tab text.
-    if (frets || offsets) observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    if (live) observer.observe(document.body, { subtree: true, childList: true, characterData: true });
   }
 
-  function transposeContainer(container: Element): number {
+  function transposeContainer(container: Element, live: boolean): number {
     const { text, segments } = collectText(container);
     const blocks = detectBlocks(text);
-    if (!frets && !offsets) return blocks.length;
+    if (!live) return blocks.length;
 
     const edits: Edit[] = [];
     for (const block of blocks) {
       const shifts = stringShifts(block.lines.length, frets, ignoreSixth, offsets);
-      const { bodies, wrapped } = transposeBodies(block.lines.map((l) => l.body), shifts);
+      const { bodies, marks } = transposeBodies(block.lines.map((l) => l.body), shifts);
       block.lines.forEach((line, i) => {
         if (bodies[i] === line.body) return;
         edits.push({
           start: line.bodyStart,
           end: line.bodyStart + line.body.length,
           text: bodies[i],
-          wrapped: wrapped.filter((f) => f.line === i),
+          marks: marks.filter((m) => m.line === i),
         });
       });
     }
@@ -101,13 +133,15 @@ function startTransposer() {
         const to = Math.min(edit.end, s.end) - s.start;
         // The first text node of a line takes the whole new body.
         s.node.replaceData(from, to - from, i === 0 ? edit.text : '');
-        if (i === 0 && highlight) {
-          for (const f of edit.wrapped) {
-            const range = new Range();
-            range.setStart(s.node, from + f.col);
-            range.setEnd(s.node, from + f.col + f.len);
-            highlight.add(range);
-          }
+        if (i !== 0) return;
+        for (const m of edit.marks) {
+          changed++;
+          if (m.wrapped) wrapped++;
+          if (!highlights) continue;
+          const range = new Range();
+          range.setStart(s.node, from + m.col);
+          range.setEnd(s.node, from + m.col + m.len);
+          (m.wrapped ? highlights.wrapped : highlights.changed).add(range);
         }
       });
     }
@@ -115,43 +149,122 @@ function startTransposer() {
     return blocks.length;
   }
 
-  function set(next: number, nextIgnoreSixth = ignoreSixth, nextOffsets = offsets) {
-    frets = clampFrets(next);
-    ignoreSixth = nextIgnoreSixth;
-    offsets = validOffsets(nextOffsets);
-    apply();
-    const msg: StateMessage = { type: 'tab-transposer/state', frets, offsets };
-    browser.runtime.sendMessage(msg).catch(() => {});
+  function paintFlash(alpha: number) {
+    style.textContent =
+      `::highlight(${CHANGED}) { background-color: rgba(249, 115, 22, ${(0.3 * alpha).toFixed(3)}); }\n` +
+      `::highlight(${WRAPPED}) { background-color: rgba(220, 38, 38, ${(0.35 * alpha).toFixed(3)}); }`;
   }
 
-  browser.runtime.onMessage.addListener((msg: ContentRequest, _sender, sendResponse) => {
-    if (msg?.type === 'set') {
-      // A set right after an SPA navigation (from Riff) belongs to the new
-      // page, so the navigation check below mustn't reset it.
-      lastPage = pageKey();
-      set(msg.frets, msg.ignoreSixth ?? ignoreSixth, msg.offsets === undefined ? offsets : msg.offsets);
-    } else if (msg?.type === 'get') apply();
-    else return;
-    const state: ContentState = { frets, ignoreSixth, offsets, blockCount };
-    sendResponse(state);
-  });
+  function endFlash() {
+    clearTimeout(flashTimer);
+    cancelAnimationFrame(fadeFrame);
+    CSS.highlights?.delete(CHANGED);
+    CSS.highlights?.delete(WRAPPED);
+  }
+
+  /** Shows the moved frets (octave jumps in red), then fades them out. */
+  function flash() {
+    if (!highlights) return;
+    endFlash();
+    // Some pages rebuild <head>; put our rules back if they went with it.
+    if (!style.isConnected) (document.head ?? document.documentElement).append(style);
+    paintFlash(1);
+    CSS.highlights.set(CHANGED, highlights.changed);
+    CSS.highlights.set(WRAPPED, highlights.wrapped);
+    flashTimer = setTimeout(() => {
+      const start = performance.now();
+      const step = (now: number) => {
+        const t = Math.min(1, (now - start) / FLASH_FADE);
+        paintFlash(1 - t);
+        if (t < 1) fadeFrame = requestAnimationFrame(step);
+        else endFlash();
+      };
+      fadeFrame = requestAnimationFrame(step);
+    }, FLASH_HOLD);
+  }
+
+  const state = (): ContentState => ({ frets, ignoreSixth, offsets, enabled, blockCount, changed, wrapped, riff });
+
+  /** Tells the background (badge) and an open popup about the new state. */
+  function report() {
+    const msg: StateMessage = { type: 'tab-transposer/state', state: state() };
+    try {
+      browser.runtime.sendMessage(msg).catch(() => {});
+    } catch {
+      // Extension reloaded under us.
+    }
+  }
 
   // SPA navigation (e.g. picking another tab version on Ultimate Guitar) gets a
   // fresh start, like a reload would. Hash changes don't count.
-  const pageKey = () => location.href.split('#')[0];
-  let lastPage = pageKey();
-  setInterval(() => {
-    if (pageKey() === lastPage) return;
-    lastPage = pageKey();
-    if (frets || ignoreSixth || offsets) set(0, false, null);
-  }, 500);
-}
+  let lastPage = pageKey(location.href);
 
-/** Small whole-fret offsets, or null when there are none to apply. */
-function validOffsets(offsets: unknown): number[] | null {
-  if (!Array.isArray(offsets) || offsets.length > 8) return null;
-  const out = offsets.map((o) => clampFrets(Number(o)));
-  return out.some(Boolean) ? out : null;
+  /** Resets the settings if the page changed since we last looked. True if anything was reset. */
+  function syncPage(): boolean {
+    const page = pageKey(location.href);
+    if (page === lastPage) return false;
+    lastPage = page;
+    const wasSet = Boolean(frets || ignoreSixth || offsets || !enabled || riff);
+    frets = 0;
+    ignoreSixth = false;
+    offsets = null;
+    enabled = true;
+    riff = null;
+    return wasSet;
+  }
+
+  function set(msg: Extract<ContentRequest, { type: 'set' }>) {
+    if (msg.riff) {
+      // Riff's answer arrived after the page moved on; the new page gets its own.
+      if (msg.riff.page !== lastPage) return;
+    }
+    frets = clampFrets(msg.frets);
+    if (msg.ignoreSixth !== undefined) ignoreSixth = Boolean(msg.ignoreSixth);
+    if (msg.offsets !== undefined) offsets = cleanOffsets(msg.offsets);
+    if (msg.enabled !== undefined) enabled = Boolean(msg.enabled);
+    if (msg.riff) riff = { page: msg.riff.page, frets, offsets, title: msg.riff.title };
+  }
+
+  const onMessage = (msg: ContentRequest, _sender: unknown, sendResponse: (state: ContentState) => void) => {
+    if (!msg || !['get', 'peek', 'flash', 'set'].includes(msg.type)) return;
+    // Answer for the page that's showing now, not one we navigated away from.
+    const reset = syncPage();
+    if (msg.type === 'set') {
+      set(msg);
+      apply();
+      report();
+    } else if (msg.type === 'get' || reset) {
+      apply();
+      if (reset) report();
+    }
+    if (msg.type === 'flash') flash();
+    sendResponse(state());
+  };
+  browser.runtime.onMessage.addListener(onMessage);
+
+  const navTimer = setInterval(() => {
+    if (!isAlive()) return stop();
+    if (syncPage()) {
+      apply();
+      report();
+    }
+  }, 500);
+
+  function stop() {
+    clearInterval(navTimer);
+    clearTimeout(pending);
+    observer.disconnect();
+    endFlash();
+    restore();
+    style.remove();
+    try {
+      browser.runtime.onMessage.removeListener(onMessage);
+    } catch {
+      // Already gone with the extension.
+    }
+  }
+
+  return { alive: isAlive, stop };
 }
 
 /** Outermost elements with preserved whitespace that contain dash-heavy text. */
